@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>لوحة الأدمن</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"/>
+  <style>
+    body, html { height: 100%; margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #f0f2f5; }
+    #map { height: 100%; width: 100%; transition: margin-right 0.3s; }
+
+    /* Sidebar (slide) */
+    #sidebar {
+      position: fixed;
+      top: 0;
+      right: -320px;
+      width: 320px;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: #fff;
+      border-left: 1px solid #eaeaea;
+      box-shadow: -8px 0 24px rgba(0,0,0,0.12);
+      z-index: 999;
+      transition: right 0.45s cubic-bezier(.22,.61,.36,1); /* سلاسة أجمل */
+    }
+    #sidebar.open { right: 0; }
+
+    #sidebar header {
+      padding: 16px;
+      background: linear-gradient(135deg, #0d6efd, #5aa7ff);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-weight: 600;
+      box-shadow: 0 2px 12px rgba(13,110,253,0.35);
+    }
+
+    #list { overflow: auto; }
+
+    .user-row {
+      padding:12px 14px;
+      border-bottom:1px solid #f2f2f2;
+      display:flex; align-items:center; gap:10px; cursor:pointer;
+      transition: background 0.18s, transform 0.08s;
+    }
+    .user-row:hover { background:#fafafa; }
+    .user-row:active { transform: scale(0.995); }
+    .dot { width:10px; height:10px; border-radius:50%; background:#22c55e; box-shadow:0 0 0 3px #eafff1 inset; }
+    .user-name { flex:1; font-weight:600; color:#222; }
+    .user-meta { font-size:12px; color:#777; }
+
+    .sidebar-footer {
+      margin-top:auto; padding:12px; border-top:1px solid #eee; display:flex; flex-direction:column; gap:10px;
+      background:#fff;
+    }
+    .sidebar-btn {
+      padding: 11px 12px; border:none; border-radius:10px; cursor:pointer; color:#fff; font-size:14px;
+      display:flex; align-items:center; justify-content:center; gap:8px; transition: transform 0.06s, filter 0.2s;
+      box-shadow: 0 6px 16px rgba(0,0,0,0.08);
+    }
+    .sidebar-btn:active { transform: translateY(1px); }
+    #deleteUsersBtn { background:#dc3545; }
+    #deleteUsersBtn:hover { filter: brightness(0.95); }
+    #logoutBtn { background:#6c757d; }
+    #logoutBtn:hover { filter: brightness(0.95); }
+
+    /* Toggle (floating) */
+    #toggleBtn {
+      position: fixed; top: 50%; right: 8px; transform: translateY(-50%);
+      background:#0d6efd; color:#fff; width:48px; height:48px; border-radius:50%;
+      display:flex; align-items:center; justify-content:center; cursor:pointer; z-index:1000;
+      box-shadow: 0 8px 22px rgba(13,110,253,0.35);
+      transition: transform 0.18s, background 0.2s;
+    }
+    #toggleBtn:hover { background:#0b5ed7; transform: translateY(-50%) scale(1.06); }
+  </style>
+</head>
+<body>
+  <div id="toggleBtn" title="فتح/إغلاق القائمة"><i class="fas fa-bars"></i></div>
+
+  <aside id="sidebar">
+    <header><i class="fas fa-users"></i> المتصلون الآن</header>
+    <div id="list"></div>
+    <div class="sidebar-footer">
+      <button id="deleteUsersBtn" class="sidebar-btn"><i class="fas fa-user-slash"></i> حذف جميع المستخدمين</button>
+      <button id="logoutBtn" class="sidebar-btn"><i class="fas fa-sign-out-alt"></i> تسجيل خروج</button>
+    </div>
+  </aside>
+
+  <div id="map"></div>
+
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-database-compat.js"></script>
+  <script src="firebase-config.js"></script>
+
+  <!-- Google Maps -->
+  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAhSBx1p7tEYFTMDOrJak-ZeFm9Y5ACQMw"></script>
+
+  <script>
+  let map;
+  const markers = {};
+  const infoWindows = {};
+  const usersRef = database.ref('users');
+
+  // فرق الوقت بين جهازك ووقت سيرفر فايربيس
+  let serverOffset = 0; // millis
+  firebase.database().ref(".info/serverTimeOffset").on("value", snap => {
+    serverOffset = snap.val() || 0;
+  });
+  const serverNow = () => Date.now() + serverOffset;
+
+  function initMap() {
+    map = new google.maps.Map(document.getElementById('map'), {
+      center: { lat: 33.0, lng: 44.0 },
+      zoom: 6,
+      mapTypeControl: false,
+      streetViewControl: false,
+      fullscreenControl: true
+    });
+
+    // إغلاق القائمة عند النقر على الخريطة
+    map.addListener("click", () => {
+      document.getElementById("sidebar").classList.remove("open");
+    });
+  }
+  initMap();
+
+  // تحديث الواجهة وفق البيانات.. مع تنقية من تغيبوا > 20 ثانية
+  usersRef.on('value', (snapshot) => {
+    const data = snapshot.val() || {};
+    const now = serverNow();
+    const THRESHOLD = 20 * 1000; // 20 ثانية
+
+    // امسح القديم من الخريطة
+    for (let uid in markers) removeMarker(uid);
+    document.getElementById('list').innerHTML = '';
+
+    // فحص الكل
+    for (let uid in data) {
+      const u = data[uid];
+      const last = typeof u.lastSeen === "number" ? u.lastSeen : 0;
+      const alive = (now - last) <= THRESHOLD;
+
+      if (alive) {
+        addMarker(uid, u);
+        addToList(uid, u);
+      } else {
+        // تنظيف احترافي: حذف من قاعدة البيانات أيضاً
+        database.ref('users/'+uid).remove().catch(()=>{});
+      }
+    }
+  });
+
+  function addMarker(uid, data) {
+    if (typeof data.lat !== "number" || typeof data.lng !== "number") return;
+    const pos = { lat: data.lat, lng: data.lng };
+    const marker = new google.maps.Marker({ position: pos, map });
+    const inf = new google.maps.InfoWindow({
+      content: `<strong>${escapeHtml(data.name || "مستخدم")}</strong><br>آخر تحديث: ${formatTime(data.lastSeen)}`
+    });
+    marker.addListener('click', () => inf.open(map, marker));
+    markers[uid] = marker;
+    infoWindows[uid] = inf;
+  }
+
+  function removeMarker(uid) {
+    if (markers[uid]) {
+      markers[uid].setMap(null);
+      delete markers[uid];
+      if (infoWindows[uid]) delete infoWindows[uid];
+    }
+  }
+
+  function addToList(uid, data) {
+    const list = document.getElementById('list');
+    const row = document.createElement('div');
+    row.className = 'user-row';
+    row.id = 'user_' + uid;
+    row.innerHTML = `
+      <span class="dot"></span>
+      <span class="user-name">${escapeHtml(data.name || "مستخدم")}</span>
+      <span class="user-meta"><i class="fas fa-clock"></i> ${formatTime(data.lastSeen)}</span>
+      <i class="fas fa-map-marker-alt" style="color:#0d6efd;"></i>
+    `;
+    row.addEventListener('click', () => {
+      if (!markers[uid]) return;
+      map.panTo(markers[uid].getPosition());
+      map.setZoom(17);
+      if (infoWindows[uid]) infoWindows[uid].open(map, markers[uid]);
+    });
+    list.appendChild(row);
+  }
+
+  // زر فتح/إغلاق القائمة
+  document.getElementById('toggleBtn').addEventListener('click', () => {
+    document.getElementById('sidebar').classList.toggle('open');
+  });
+
+  // زر حذف جميع المستخدمين
+  document.getElementById('deleteUsersBtn').addEventListener('click', () => {
+    if (confirm("هل أنت متأكد من حذف جميع المستخدمين؟")) {
+      usersRef.remove().then(() => {
+        document.getElementById('list').innerHTML = '';
+        for (let uid in markers) removeMarker(uid);
+      });
+    }
+  });
+
+  // زر تسجيل الخروج
+  document.getElementById('logoutBtn').addEventListener('click', () => {
+    sessionStorage.clear();
+    window.location.href = "index.html";
+  });
+
+  function formatTime(ts) {
+    if (!ts) return "-";
+    const d = new Date(ts);
+    return d.toLocaleTimeString();
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"'`=\/]/g, function (c) {
+      return ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','/':'&#x2F;','`':'&#x60;','=':'&#x3D;'
+      })[c];
+    });
+  }
+  </script>
+</body>
+</html>
